@@ -4,6 +4,13 @@ SQL Server Dependency Browser is a Windows desktop application for exploring how
 
 The application helps developers and database administrators understand an unfamiliar database, investigate the objects involved in a feature, and identify related objects before changing a table, view, procedure, or function. It reads database metadata rather than executing the stored procedures or functions being inspected, and it does not modify database objects or application data.
 
+## Install
+
+Version 1.5 can be downloaded from the following link:
+
+- [SqlServerDepBrowser.exe](http://winsoft.se/files/SqlServerDepBrowser.exe)
+- [Compressed version (zip)](http://winsoft.se/files/SqlServerDepBrowser.zip)
+
 ## Browsing database objects
 
 After connecting, the main window groups user-defined objects into these folders:
