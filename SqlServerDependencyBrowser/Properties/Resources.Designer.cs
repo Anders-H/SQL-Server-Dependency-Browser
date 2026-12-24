@@ -8,10 +8,7 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-namespace Sql2016DependencyBrowser.Properties {
-    using System;
-    
-    
+namespace SqlServerDependencyBrowser.Properties {
     /// <summary>
     ///   A strongly-typed resource class, for looking up localized strings, etc.
     /// </summary>

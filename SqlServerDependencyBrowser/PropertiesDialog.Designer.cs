@@ -1,4 +1,4 @@
-﻿namespace Sql2022DependencyBrowser
+﻿namespace SqlServerDependencyBrowser
 {
    partial class PropertiesDialog
    {
