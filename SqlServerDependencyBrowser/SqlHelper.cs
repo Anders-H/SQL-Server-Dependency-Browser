@@ -1,125 +1,62 @@
-﻿using System.Data.SqlClient;
+using System;
+using System.Data;
+using System.Data.SqlClient;
 
 namespace SqlServerDependencyBrowser;
 
 public class SqlHelper
 {
+    // Propagate connection failures so the UI can report the actual cause.
     public static bool TestConnection(SqlConnection cn)
     {
-        bool ret;
-
-        try
-        {
+        var alreadyOpen = cn.State == ConnectionState.Open;
+        if (!alreadyOpen)
             cn.Open();
-            ret = cn.State == System.Data.ConnectionState.Open;
+        if (!alreadyOpen)
             cn.Close();
-        }
-        catch
-        {
-            ret = false;
-        }
-
-        return ret;
+        return true;
     }
 
     public static bool TestConnection(string connectionString)
     {
-        bool ret;
-
-        try
-        {
-            using (var cn = new SqlConnection(connectionString))
-                ret = TestConnection(cn);
-        }
-        catch
-        {
-            ret = false;
-        }
-
-        return ret;
+        using var cn = new SqlConnection(connectionString);
+        return TestConnection(cn);
     }
 
     public static bool CheckVersion(string connectionString)
     {
-        var ret = false;
-
-        try
-        {
-            using (var cn = new SqlConnection(connectionString))
-            {
-                cn.Open();
-                    
-                using (var cmd = new SqlCommand("SELECT @@VERSION", cn))
-                {
-                    var s = (string)cmd.ExecuteScalar();
-                        
-                    if (s.ToLower().StartsWith("microsoft sql server "))
-                    {
-                        if (int.TryParse(s.Substring(21, 4), out var year))
-                            ret = year >= 2016;
-                    }
-                }
-
-                cn.Close();
-            }
-        }
-        catch
-        {
-            ret = false;
-        }
-
-        return ret;
+        using var cn = new SqlConnection(connectionString);
+        cn.Open();
+        using var cmd = new SqlCommand("SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion'))", cn);
+        return Convert.ToInt32(cmd.ExecuteScalar()) >= 16; // SQL Server 2022
     }
+
+    public static void EnsureMetadataAccess(SqlConnection cn)
+    {
+        using var cmd = new SqlCommand(@"
+IF ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION'), 0) <> 1
+    THROW 50000, 'VIEW DEFINITION permission on this database is required to display dependencies reliably.', 1;
+SELECT TOP (0) referencing_id FROM sys.sql_expression_dependencies;", cn);
+        cmd.ExecuteNonQuery();
+    }
+
+    public static string QuoteIdentifier(string name) =>
+        "[" + name.Replace("]", "]]") + "]";
 
     public static bool GetIdAndTypeFromName(SqlConnection cn, string objectName, out int id, out string name, out string type)
     {
-        id = 0;
-        name = objectName;
-        type = "";
-
-        try
-        {
-            if (objectName.IndexOf('.') <= -1)
-                return true;
-
-            var splitName = objectName.Split('.');
-            name = splitName[1];
-            var schemaId = 0;
-                
-            using (var cmd = new SqlCommand("SELECT schema_id FROM sys.schemas WHERE name=@n", cn))
-            {
-                cmd.Parameters.AddWithValue("@n", splitName[0]);
-                var r = cmd.ExecuteReader();
-                    
-                if (r.Read())
-                    schemaId = r.IsDBNull(0) ? 0 : r.GetInt32(0);
-                    
-                r.Close();
-            }
-                
-            if (schemaId <= 0)
-                return true;
-
-            using (var cmd = new SqlCommand("SELECT object_id, type_desc FROM sys.objects WHERE name = @n AND schema_id=@s", cn))
-            {
-                cmd.Parameters.AddWithValue("@n", name);
-                cmd.Parameters.AddWithValue("@s", schemaId);
-                var r = cmd.ExecuteReader();
-                    
-                if (r.Read())
-                {
-                    id = r.IsDBNull(0) ? 0 : r.GetInt32(0);
-                    type = r.IsDBNull(1) ? "" : r.GetString(1);
-                }
-
-                r.Close();
-            }
-
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        // SQL Server parses quoted multipart identifiers, including dots inside names.
+        using var cmd = new SqlCommand(@"
+SELECT object_id, name, type_desc FROM sys.objects WHERE object_id = OBJECT_ID(@name)
+AND (PARSENAME(@name, 3) IS NULL OR PARSENAME(@name, 3) = DB_NAME())
+AND PARSENAME(@name, 4) IS NULL;", cn);
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 1035).Value = objectName;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"Object {objectName} was not found in the current database or is not visible to this login.");
+        id = reader.GetInt32(0);
+        name = reader.GetString(1);
+        type = reader.GetString(2);
+        return true;
     }
 }

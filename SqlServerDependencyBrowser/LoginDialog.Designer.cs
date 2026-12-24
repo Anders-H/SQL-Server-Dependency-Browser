@@ -259,7 +259,7 @@
             // txtConStr
             // 
             this.txtConStr.Location = new System.Drawing.Point(8, 176);
-            this.txtConStr.MaxLength = 200;
+            this.txtConStr.MaxLength = 32767;
             this.txtConStr.Name = "txtConStr";
             this.txtConStr.Size = new System.Drawing.Size(508, 20);
             this.txtConStr.TabIndex = 2;

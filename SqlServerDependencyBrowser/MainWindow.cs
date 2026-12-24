@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Data.SqlClient;
 using System.Windows.Forms;
 
@@ -21,7 +22,6 @@ public partial class MainWindow : Form
     {
         _c = new MainWindowController(treeView1);
         lblStatus.Text = @"Not connected.";
-        _connectionString = "";
     }
 
     private void Form1_Shown(object sender, EventArgs e)
@@ -30,247 +30,157 @@ public partial class MainWindow : Form
         Connect();
     }
 
-    private void btnConnect_Click(object sender, EventArgs e) =>
-        Connect();
+    private void btnConnect_Click(object sender, EventArgs e) => Connect();
 
     private void Connect()
     {
-        using (var x = new LoginDialog())
-        {
-            if (x.ShowDialog(this, _connectionString) != DialogResult.OK)
-                return;
-            _serverName = x.ServerName;
-            _databaseName = x.DatabaseName;
-            _connectionString = x.ConnectionString;
-            var serverDisplayName = (string.IsNullOrEmpty(_serverName)
-                ? "[Unknown server]"
-                : _serverName == "." ? "local server" : _serverName);
-            var databaseDisplayName = string.IsNullOrEmpty(_databaseName)
-                ? "[Unknown database]"
-                : _databaseName;
-            lblStatus.Text = $@"Connected to server {serverDisplayName}, database {databaseDisplayName}.";
-            LoadRoot();
-        }
+        using var dialog = new LoginDialog();
+        if (dialog.ShowDialog(this, _connectionString) != DialogResult.OK)
+            return;
+        _serverName = dialog.ServerName;
+        _databaseName = dialog.DatabaseName;
+        _connectionString = dialog.ConnectionString;
+        LoadRoot();
     }
 
     private void btnTest_Click(object sender, EventArgs e)
     {
-        var cnstrBuild = new SqlConnectionStringBuilder(_connectionString);
         Cursor = Cursors.WaitCursor;
-        Refresh();
-        var success = SqlHelper.TestConnection(cnstrBuild.ConnectionString);
-        Cursor = Cursors.Default;
-        if (success)
+        try
         {
-            if (SqlHelper.CheckVersion(cnstrBuild.ConnectionString))
-            {
-                lblStatus.Text = $@"Connected to server {(string.IsNullOrEmpty(_serverName) ? "[Unknown server]" : (_serverName == "." ? "local server" : _serverName))}, database {(string.IsNullOrEmpty(_databaseName) ? "[Unknown database]" : _databaseName)}.";
-                Md.Void(this, @"Test successful.", @"Test completed");
-            }
-            else
-            {
-                lblStatus.Text = $@"Could not connect server {(string.IsNullOrEmpty(_serverName) ? "[Unknown server]" : _serverName)}, database {(string.IsNullOrEmpty(_databaseName) ? "[Unknown database]" : _databaseName)}.";
-                Md.Fail(this, @"Not expected SQL Server version or insufficient permissions.", @"Test failed");
-            }
+            if (!SqlHelper.CheckVersion(_connectionString))
+                throw new InvalidOperationException("SQL Server 2022 or later is required.");
+
+            using var cn = new SqlConnection(_connectionString);
+            cn.Open();
+            SqlHelper.EnsureMetadataAccess(cn);
+            Md.Void(this, "Test successful.", "Test completed");
         }
-        else
+        catch (Exception ex)
         {
-            lblStatus.Text = $@"Could not connect server {(string.IsNullOrEmpty(_serverName) ? "[Unknown server]" : _serverName)}, database {(string.IsNullOrEmpty(_databaseName) ? "[Unknown database]" : _databaseName)}.";
-            Md.Fail(this, @"Can't connect to database.", @"Test failed");
+            lblStatus.Text = "Connection test failed.";
+            Md.Fail(this, "Could not test the connection.\n\n" + ex.Message, "Test failed");
+        }
+        finally
+        {
+            Cursor = Cursors.Default;
         }
     }
 
-    private void btnRefresh_Click(object sender, EventArgs e) =>
-        LoadRoot();
+    private void btnRefresh_Click(object sender, EventArgs e) => LoadRoot();
+
+    private static int ObjectIcon(string type) =>
+        type == "USER_TABLE" ? 2 : type == "VIEW" ? 3 : type == "SQL_STORED_PROCEDURE" ? 4 : 1;
+
+    private static void AddObjectNode(TreeNode parent, DbObject obj)
+    {
+        var node = parent.Nodes.Add(obj.Id == 0 ? obj.ToString() : obj.Name);
+        node.Tag = obj;
+        node.ImageIndex = ObjectIcon(obj.Type);
+        node.SelectedImageIndex = node.ImageIndex;
+        if (obj.Id != 0)
+            node.Nodes.Add("Dummy");
+    }
 
     private void LoadRoot()
     {
         treeView1.Nodes.Clear();
+        btnProperties.Enabled = false;
         Cursor = Cursors.WaitCursor;
-        var nodeCheckConstraint = _c.AddRootFolder("Check Constraints", 0);
-        var nodeSfunc = _c.AddRootFolder("Functions - Scalar", 0);
-        var nodeSp = _c.AddRootFolder("Stored Procedures", 0);
-        var nodeTfunc = _c.AddRootFolder("Functions - Table Valued", 0);
-        var nodeTable = _c.AddRootFolder("Tables", 0);
-        var nodeTrigger = _c.AddRootFolder("Triggers", 0);
-        var nodeView = _c.AddRootFolder("Views", 0);
+
         try
         {
-            using (var cn = new SqlConnection(_connectionString))
+            var constraints = _c.AddRootFolder("Check Constraints", 0);
+            var scalar = _c.AddRootFolder("Functions - Scalar", 0);
+            var procedures = _c.AddRootFolder("Stored Procedures", 0);
+            var tableFunctions = _c.AddRootFolder("Functions - Table Valued", 0);
+            var tables = _c.AddRootFolder("Tables", 0);
+            var triggers = _c.AddRootFolder("Triggers", 0);
+            var views = _c.AddRootFolder("Views", 0);
+            var folders = new Dictionary<string, TreeNode>
             {
-                cn.Open();
-                using (var cmd = new SqlCommand("SELECT object_id, name, type_desc FROM sys.objects UNION SELECT object_id, name, type_desc FROM sys.indexes ORDER BY name", cn))
-                {
-                    var r = cmd.ExecuteReader();
-                    while (r.Read())
-                    {
-                        var name = r.IsDBNull(1) ? "" : r.GetString(1);
-                        var type = r.IsDBNull(2) ? "" : r.GetString(2);
-                        if (string.IsNullOrEmpty(name) || (string.IsNullOrEmpty(type)))
-                            continue;
-                        var id = r.GetInt32(0);
-                        TreeNode n;
-                        switch (type)
-                        {
-                            case "CHECK_CONSTRAINT":
-                                n = nodeCheckConstraint.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 1;
-                                n.SelectedImageIndex = 1;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "SQL_SCALAR_FUNCTION":
-                                n = nodeSfunc.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 1;
-                                n.SelectedImageIndex = 1;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "SQL_TABLE_VALUED_FUNCTION":
-                                n = nodeTfunc.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 1;
-                                n.SelectedImageIndex = 1;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "SQL_STORED_PROCEDURE":
-                                n = nodeSp.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 4;
-                                n.SelectedImageIndex = 4;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "SQL_TRIGGER":
-                                n = nodeTrigger.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 1;
-                                n.SelectedImageIndex = 1;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "USER_TABLE":
-                                n = nodeTable.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 2;
-                                n.SelectedImageIndex = 2;
-                                n.Nodes.Add("Dummy");
-                                break;
-                            case "VIEW":
-                                n = nodeView.Nodes.Add(name);
-                                n.Tag = new DbObject(id, name, type);
-                                n.ImageIndex = 3;
-                                n.SelectedImageIndex = 3;
-                                n.Nodes.Add("Dummy");
-                                break;
-                        }
-                    }
-                    r.Close();
-                }
-                cn.Close();
+                ["CHECK_CONSTRAINT"] = constraints,
+                ["SQL_SCALAR_FUNCTION"] = scalar,
+                ["SQL_STORED_PROCEDURE"] = procedures,
+                ["SQL_TABLE_VALUED_FUNCTION"] = tableFunctions,
+                ["SQL_INLINE_TABLE_VALUED_FUNCTION"] = tableFunctions,
+                ["USER_TABLE"] = tables,
+                ["SQL_TRIGGER"] = triggers,
+                ["VIEW"] = views
+            };
+            using var cn = new SqlConnection(_connectionString);
+            cn.Open();
+            SqlHelper.EnsureMetadataAccess(cn);
+            using var cmd = new SqlCommand(@"
+SELECT object_id, QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name), type_desc
+FROM sys.objects WHERE is_ms_shipped = 0 ORDER BY 2", cn);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var type = reader.GetString(2);
+                if (folders.TryGetValue(type, out var folder))
+                    AddObjectNode(folder, new DbObject(reader.GetInt32(0), reader.GetString(1), type));
             }
+            lblStatus.Text = $"Connected to server {_serverName}, database {_databaseName}.";
         }
-        catch
+        catch (Exception ex)
         {
-            // ignored
+            treeView1.Nodes.Clear();
+            lblStatus.Text = "Could not load database objects. Use Refresh to try again.";
+            Md.Fail(this, "Could not load database objects.\n\n" + ex.Message, "Load failed");
         }
-        Cursor = Cursors.Default;
+        finally
+        {
+            Cursor = Cursors.Default;
+        }
     }
 
     private void treeView1_BeforeExpand(object sender, TreeViewCancelEventArgs e)
     {
-        if (e.Node.Nodes.Count != 1) //Identify dummy
-            return;
-        if (e.Node.Nodes[0].Tag != null)
-            return;
-        if (e.Node.Nodes[0].Text == @"Dummy")
-            PopulateChildren(e.Node); //Dummy identified
+        if (e.Node.Nodes.Count == 1 && e.Node.Nodes[0].Tag == null && e.Node.Nodes[0].Text == "Dummy")
+            e.Cancel = !PopulateChildren(e.Node);
     }
 
-    private void PopulateChildren(TreeNode n)
+    private bool PopulateChildren(TreeNode parent)
     {
-        //Denna körs bara när vi verkligen hittat en child som är en dummy.
+        if (parent.Tag is not DbObject obj || obj.Id == 0)
+            return true;
         Cursor = Cursors.WaitCursor;
-        n.Nodes.Clear();
-
-        if (n.Tag is DbObject dbObject)
+        try
         {
-            try
-            {
-                using var cn = new SqlConnection(_connectionString);
-                cn.Open();
-                bool itemIsSysObjects, itemIsIndex;
-
-                using (var cmd = new SqlCommand("SELECT (SELECT COUNT(*) FROM sys.objects WHERE type_desc=@t), (SELECT COUNT(*) FROM sys.indexes WHERE type_desc=@t)", cn))
-                {
-                    cmd.Parameters.AddWithValue("@t", dbObject.Type);
-                    var r = cmd.ExecuteReader();
-                    r.Read();
-                    itemIsSysObjects = r.GetInt32(0) > 0;
-                    itemIsIndex = r.GetInt32(1) > 0;
-                    r.Close();
-                }
-
-                if (itemIsSysObjects)
-                {
-                    var o = SysObject.GetObject(cn, dbObject.Id, dbObject.Type);
-                    if (o.Id > 0 && o.SchemaId > 0)
-                    {
-                        var dependencies = o.GetDependencies(cn);
-                        foreach (var dep in dependencies)
-                        {
-                            var node = n.Nodes.Add(dep.Name);
-                            var obj = new DbObject(dep.Id, n.Text, dep.Type);
-                            node.Tag = obj;
-                            var imageIndex = 1;
-
-                            switch (obj.Type)
-                            {
-                                case "USER_TABLE":
-                                    imageIndex = 2;
-                                    break;
-                                case "VIEW":
-                                    imageIndex = 3;
-                                    break;
-                                case "SQL_STORED_PROCEDURE":
-                                    imageIndex = 4;
-                                    break;
-                            }
-
-                            node.ImageIndex = imageIndex;
-                            node.SelectedImageIndex = imageIndex;
-                            node.Nodes.Add("Dummy");
-                        }
-                    }
-                }
-                else if (itemIsIndex)
-                {
-                    //Do nothing.
-                }
-
-                cn.Close();
-            }
-            catch (Exception ex)
-            {
-                Cursor = Cursors.Default;
-                Md.Fail(this, ex.Message, @"An error has occured");
-            }
+            using var cn = new SqlConnection(_connectionString);
+            cn.Open();
+            var dependencies = SysObject.GetObject(cn, obj.Id, obj.Type).GetDependencies(cn);
+            parent.Nodes.Clear();
+            foreach (var dep in dependencies)
+                AddObjectNode(parent, dep);
+            return true;
         }
-        Cursor = Cursors.Default;
+        catch (Exception ex)
+        {
+            // Retain a placeholder so expanding the node can retry after a transient error.
+            parent.Nodes.Clear();
+            parent.Nodes.Add("Dummy");
+            Md.Fail(this, $"Could not load dependencies for {obj.Name}.\n\n" + ex.Message, "Dependencies failed");
+            return false;
+        }
+        finally
+        {
+            Cursor = Cursors.Default;
+        }
     }
 
     private void btnAbout_Click(object sender, EventArgs e) =>
-        Md.Tell(this, $@"SQL Server Dependency Browser version {Application.ProductVersion} for SQL Server 2022 or later.", @"About");
+        Md.Tell(this, $"SQL Server Dependency Browser version {Application.ProductVersion} for SQL Server 2022 or later.", "About");
 
     private void treeView1_AfterSelect(object sender, TreeViewEventArgs e) =>
         btnProperties.Enabled = e.Node?.Tag is DbObject;
 
     private void btnProperties_Click(object sender, EventArgs e)
     {
-        var n = treeView1.SelectedNode;
-
-        if (n?.Tag is not DbObject x)
+        if (treeView1.SelectedNode?.Tag is not DbObject obj)
             return;
-
-        using var d = new PropertiesDialog();
-        d.ShowDialog(this, x, _connectionString);
+        using var dialog = new PropertiesDialog();
+        dialog.ShowDialog(this, obj, _connectionString);
     }
 }

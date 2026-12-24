@@ -1,6 +1,7 @@
 [Oo]bj/
 [Bb]in/
 TestResults/
+RegressionTests/
 .vs/
 .nuget/
 _ReSharper.*/
@@ -30,4 +31,3 @@ nuget.exe
 *.nupkg
 *.iss
 *.exe
-

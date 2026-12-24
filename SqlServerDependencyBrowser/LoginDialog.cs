@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Data.SqlClient;
 using System.Windows.Forms;
 
 namespace SqlServerDependencyBrowser;
@@ -20,75 +21,68 @@ public partial class LoginDialog : Form
         return ShowDialog(owner);
     }
 
+    private SqlConnectionStringBuilder BuildConnection(bool requireDatabase = true)
+    {
+        if (tabControl1.SelectedTab == tabPage2)
+            return string.IsNullOrWhiteSpace(txtConStr.Text) ? throw new InvalidOperationException("Enter a connection string.") : new SqlConnectionStringBuilder(txtConStr.Text);
+
+        if (string.IsNullOrWhiteSpace(txtServer.Text))
+            throw new InvalidOperationException("Enter a server name.");
+        
+        if (requireDatabase && string.IsNullOrWhiteSpace(cboDatabase.Text))
+            throw new InvalidOperationException("Enter a database name.");
+
+        return new SqlConnectionStringBuilder(ConnectionString)
+        {
+            DataSource = txtServer.Text.Trim(),
+            InitialCatalog = cboDatabase.Text.Trim(),
+            IntegratedSecurity = radioIntegrated.Checked,
+            UserID = radioIntegrated.Checked ? "" : txtUsername.Text,
+            Password = radioIntegrated.Checked ? "" : txtPassword.Text,
+            TrustServerCertificate = chkTrustServerCertificate.Checked
+        };
+    }
+
+    private static void ValidateConnection(string connectionString)
+    {
+        if (!SqlHelper.CheckVersion(connectionString))
+            throw new InvalidOperationException("SQL Server 2022 or later is required.");
+
+        using var cn = new SqlConnection(connectionString);
+        cn.Open();
+        SqlHelper.EnsureMetadataAccess(cn);
+    }
+
     private void btnTest_Click(object sender, EventArgs e)
     {
-        txtServer.Text = txtServer.Text.Trim();
-        cboDatabase.Text = cboDatabase.Text.Trim();
+        Cursor = Cursors.WaitCursor;
+        btnTest.Enabled = false;
 
-        if (txtServer.Text == "")
+        try
         {
-            MessageBox.Show(@"Unknown server.", @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ValidateConnection(BuildConnection().ConnectionString);
+            MessageBox.Show(this, @"Test successful.", @"Test completed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        else
+        catch (Exception ex)
         {
-            if (cboDatabase.Text == "")
-            {
-                MessageBox.Show(@"Unknown database.", @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-            else
-            {
-                var cnstrBuild = new System.Data.SqlClient.SqlConnectionStringBuilder(ConnectionString)
-                {
-                    DataSource = txtServer.Text,
-                    InitialCatalog = cboDatabase.Text
-                };
+            MessageBox.Show(this, @"Could not test the connection.
 
-                if (radioIntegrated.Checked)
-                {
-                    cnstrBuild.IntegratedSecurity = true;
-                }
-                else
-                {
-                    if (txtUsername.Text == "" || txtPassword.Text == "")
-                    {
-                        MessageBox.Show(this, @"Missing username or password.", @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    cnstrBuild.IntegratedSecurity = false;
-                    cnstrBuild.UserID = txtUsername.Text;
-                    cnstrBuild.Password = txtPassword.Text;
-                }
-
-                Cursor = Cursors.WaitCursor;
-                btnTest.Enabled = false;
-                Refresh();
-                var success = SqlHelper.TestConnection(cnstrBuild.ConnectionString);
-                btnTest.Enabled = true;
-                Cursor = Cursors.Default;
-
-                if (success)
-                {
-                    if (SqlHelper.CheckVersion(cnstrBuild.ConnectionString))
-                        MessageBox.Show(this, @"Test successful.", @"Test completed", MessageBoxButtons.OK, MessageBoxIcon.None);
-                    else
-                        MessageBox.Show(this, @"Not expected SQL Server version or insufficient permissions.", @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
-                MessageBox.Show(this, @"Can't connect to database.", @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+" + ex.Message, @"Test failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            btnTest.Enabled = true;
+            Cursor = Cursors.Default;
         }
     }
-    private void radioIntegrated_CheckedChanged(object sender, EventArgs e)
-    {
-        lblUsername.Enabled = radioSQLSecurity.Checked;
-        txtUsername.Enabled = radioSQLSecurity.Checked;
-        lblPassword.Enabled = radioSQLSecurity.Checked;
-        txtPassword.Enabled = radioSQLSecurity.Checked;
-    }
 
-    private void radioSQLSecurity_CheckedChanged(object sender, EventArgs e)
+    private void radioIntegrated_CheckedChanged(object sender, EventArgs e) =>
+        UpdateSecurityControls();
+
+    private void radioSQLSecurity_CheckedChanged(object sender, EventArgs e) =>
+        UpdateSecurityControls();
+
+    private void UpdateSecurityControls()
     {
         lblUsername.Enabled = radioSQLSecurity.Checked;
         txtUsername.Enabled = radioSQLSecurity.Checked;
@@ -98,50 +92,30 @@ public partial class LoginDialog : Form
 
     private void btnOK_Click(object sender, EventArgs e)
     {
+        Cursor = Cursors.WaitCursor;
+        btnOK.Enabled = false;
         try
         {
-            var cnstrBuild = new System.Data.SqlClient.SqlConnectionStringBuilder(ConnectionString)
+            var builder = BuildConnection();
+            ValidateConnection(builder.ConnectionString);
+            ConnectionString = builder.ConnectionString;
+            ServerName = builder.DataSource;
+            using (var cn = new SqlConnection(ConnectionString))
             {
-                DataSource = txtServer.Text,
-                InitialCatalog = cboDatabase.Text
-            };
-
-            if (radioIntegrated.Checked)
-            {
-                cnstrBuild.IntegratedSecurity = true;
+                cn.Open();
+                DatabaseName = cn.Database;
             }
-            else
-            {
-                cnstrBuild.IntegratedSecurity = false;
-                cnstrBuild.UserID = txtUsername.Text;
-                cnstrBuild.Password = txtPassword.Text;
-            }
-
-            Cursor = Cursors.WaitCursor;
-            btnOK.Enabled = false;
-            Refresh();
-            var success = SqlHelper.TestConnection(cnstrBuild.ConnectionString);
+            SaveForm();
+            DialogResult = DialogResult.OK;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not connect or save the connection settings.\n\n" + ex.Message, "Login failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
             btnOK.Enabled = true;
             Cursor = Cursors.Default;
-                
-            if (success)
-            {
-                ConnectionString = cnstrBuild.ConnectionString;
-                ServerName = cnstrBuild.DataSource;
-                DatabaseName = cnstrBuild.InitialCatalog;
-
-                if (Application.UserAppDataRegistry != null)
-                    SaveForm();
-
-                DialogResult = DialogResult.OK;
-                return;
-            }
-
-            MessageBox.Show(this, @"The given information could not be used to connect to SQL Server.", @"Login failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        catch
-        {
-            MessageBox.Show(this, @"The given information could not be used to connect to SQL Server.", @"Login failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -156,7 +130,7 @@ public partial class LoginDialog : Form
 
         if (Application.UserAppDataRegistry == null)
         {
-                
+
         }
         else
         {
@@ -173,82 +147,60 @@ public partial class LoginDialog : Form
 
     private void LoginDialog_Load(object sender, EventArgs e)
     {
-        if (Application.UserAppDataRegistry == null)
-            return;
-
-        txtServer.Text = Application.UserAppDataRegistry.GetValue("ServerName", "") as string ?? "";
-        var securityType = Application.UserAppDataRegistry.GetValue("SecurityType", "") as string ?? "";
-
-        switch (securityType)
+        try
         {
-            case "Integrated":
-                radioIntegrated.Checked = true;
-                break;
-            case "SQL":
-                radioSQLSecurity.Checked = true;
-                break;
-        }
+            if (Application.UserAppDataRegistry == null)
+                return;
 
-        cboDatabase.Text = Application.UserAppDataRegistry.GetValue("Database", "") as string ?? "";
-        txtUsername.Text = Application.UserAppDataRegistry.GetValue("Username", "") as string ?? "";
-        chkRememberPassword.Checked = (Application.UserAppDataRegistry.GetValue("RememberPass", "") as string ?? "") == "Yes";
-        txtPassword.Text = Application.UserAppDataRegistry.GetValue("Pass", "") as string ?? "";
-        txtConStr.Text = Application.UserAppDataRegistry.GetValue("DesieredConnectionString", "") as string ?? "";
-        chkTrustServerCertificate.Checked = (Application.UserAppDataRegistry.GetValue("TrustServerCertificate", "") as string ?? "") == "Yes";
+            txtServer.Text = Application.UserAppDataRegistry.GetValue("ServerName", "") as string ?? "";
+            var securityType = Application.UserAppDataRegistry.GetValue("SecurityType", "") as string ?? "";
+
+            switch (securityType)
+            {
+                case "Integrated":
+                    radioIntegrated.Checked = true;
+                    break;
+                case "SQL":
+                    radioSQLSecurity.Checked = true;
+                    break;
+            }
+
+            cboDatabase.Text = Application.UserAppDataRegistry.GetValue("Database", "") as string ?? "";
+            txtUsername.Text = Application.UserAppDataRegistry.GetValue("Username", "") as string ?? "";
+            chkRememberPassword.Checked = (Application.UserAppDataRegistry.GetValue("RememberPass", "") as string ?? "") == "Yes";
+            txtPassword.Text = Application.UserAppDataRegistry.GetValue("Pass", "") as string ?? "";
+            txtConStr.Text = Application.UserAppDataRegistry.GetValue("DesieredConnectionString", "") as string ?? "";
+            chkTrustServerCertificate.Checked = (Application.UserAppDataRegistry.GetValue("TrustServerCertificate", "") as string ?? "") == "Yes";
+
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not load connection settings.\n\n" + ex.Message, "Settings failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void cboDatabase_DropDown(object sender, EventArgs e)
     {
         cboDatabase.Items.Clear();
         Cursor = Cursors.WaitCursor;
-
         try
         {
-            var cnstrBuild = new System.Data.SqlClient.SqlConnectionStringBuilder(ConnectionString)
-            {
-                DataSource = txtServer.Text,
-                InitialCatalog = "master"
-            };
-
-            cnstrBuild.TrustServerCertificate = chkTrustServerCertificate.Checked;
-
-            if (radioIntegrated.Checked)
-            {
-                cnstrBuild.IntegratedSecurity = true;
-            }
-            else
-            {
-                cnstrBuild.IntegratedSecurity = false;
-                cnstrBuild.UserID = txtUsername.Text;
-                cnstrBuild.Password = txtPassword.Text;
-            }
-
-            using (var cn = new System.Data.SqlClient.SqlConnection(cnstrBuild.ConnectionString))
-            {
-                cn.Open();
-
-                using (var cmd = new System.Data.SqlClient.SqlCommand("SELECT name FROM master..sysdatabases WHERE NOT name = 'master'", cn))
-                {
-                    var r = cmd.ExecuteReader();
-
-                    while (r.Read())
-                    {
-                        var s = r.IsDBNull(0) ? "" : r.GetString(0);
-                        if (!string.IsNullOrEmpty(s))
-                            cboDatabase.Items.Add(s);
-                    }
-
-                    r.Close();
-                }
-
-                cn.Close();
-            }
+            var builder = BuildConnection(false);
+            builder.InitialCatalog = "master";
+            using var cn = new SqlConnection(builder.ConnectionString);
+            cn.Open();
+            using var cmd = new SqlCommand("SELECT name FROM sys.databases WHERE name <> 'master' ORDER BY name", cn);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                cboDatabase.Items.Add(reader.GetString(0));
         }
-        catch
+        catch (Exception ex)
         {
-            // ignored
+            MessageBox.Show(this, "Could not load the database list.\n\n" + ex.Message, "Database list failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-
-        Cursor = Cursors.Default;
+        finally
+        {
+            Cursor = Cursors.Default;
+        }
     }
 }
