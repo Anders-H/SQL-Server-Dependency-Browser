@@ -31,3 +31,4 @@ nuget.exe
 *.nupkg
 *.iss
 *.exe
+*.zip

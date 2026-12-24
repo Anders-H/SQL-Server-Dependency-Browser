@@ -52,6 +52,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="DbObject.cs" />
+    <Compile Include="ObjectMetadataReader.cs" />
     <Compile Include="IMessageDisplayer.cs" />
     <Compile Include="MainWindow.cs">
       <SubType>Form</SubType>

@@ -48,6 +48,29 @@ Dependency information comes from SQL Server's `sys.sql_expression_dependencies`
 
 ## Inspecting object properties and SQL definitions
 
+Selecting an object in the tree automatically fills the properties panel on the right. The panel groups available catalog metadata by topic and reads every returned field from the relevant catalog views, including additional fields available in newer SQL Server versions.
+
+Depending on the object type, the panel includes:
+
+- Object identity, schema, owner, parent object, creation and modification dates, and object flags.
+- Table, view, procedure, function, trigger, and constraint metadata, including SQL module definitions and execution settings.
+- Columns and data types, length, precision, scale, nullability, collation, identity settings, computed expressions, masks, and default definitions.
+- Parameters and scalar function return values. Defaults for Transact-SQL parameters must be read from the SQL definition because SQL Server does not populate them in the parameter catalog.
+- Primary and unique keys, check and default constraints, foreign keys and their column mappings, and attached triggers.
+- Indexes, index columns and included columns, statistics and update dates, partitions, approximate row counts, and storage allocation.
+- Full-text, XML, and spatial index metadata, temporal periods, change tracking, and row-level security predicates when applicable.
+- Extended properties such as descriptions, explicit object and column permissions, effective permissions for the current login, and recorded incoming and outgoing dependencies.
+
+Property names follow SQL Server's catalog field names. Values retain the catalog's units; for example, column `max_length` is measured in bytes. SQL nulls are shown as `(NULL)`. A section with no returned rows is explicitly marked as empty, not applicable, or not visible to the login.
+
+Double-click a property, or select it and press **Enter**, to open its complete value in a read-only window. This is useful for long SQL definitions and multiline descriptions. **Ctrl+C** copies the selected value. Selecting a folder clears the panel. Metadata loads asynchronously, and changing the selection cancels the previous request so an older response cannot overwrite the current object's properties.
+
+If a metadata section cannot be read, its error is shown in the panel and reported in a dialog while successfully retrieved sections remain available. External and unresolved references display their known name and reference type with an explanation of why further local metadata cannot be loaded.
+
+The panel shows catalog information available to the connection; it does not fetch application rows, execution plans, or runtime performance measurements. Metadata visibility remains subject to SQL Server permissions.
+
+The separate **Properties** dialog is also available.
+
 Select an object and open **Properties** to inspect:
 
 - Its SQL Server object ID.

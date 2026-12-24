@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Data.SqlClient;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace SqlServerDependencyBrowser;
@@ -12,10 +15,22 @@ public partial class MainWindow : Form
     private string _databaseName = "";
     private IMessageDisplayer Md { get; } = new MessageDisplayer();
     private MainWindowController _c;
+    private CancellationTokenSource _propertiesCancellation;
+    private Task _propertiesTask = Task.CompletedTask;
+    private readonly Func<string, DbObject, CancellationToken, Task<ObjectMetadata>> _metadataLoader = ObjectMetadataReader.LoadAsync;
 
     public MainWindow()
     {
         InitializeComponent();
+        ClientSize = new System.Drawing.Size(1100, 700);
+        MinimumSize = new System.Drawing.Size(850, 500);
+        splitContainer1.SplitterDistance = 300;
+        lvProperties.FullRowSelect = true;
+        lvProperties.ShowItemToolTips = true;
+        lvProperties.Columns[0].Width = 300;
+        lvProperties.DoubleClick += lvProperties_DoubleClick;
+        lvProperties.KeyDown += lvProperties_KeyDown;
+        Disposed += (sender, args) => CancelPropertyLoad();
     }
 
     private void Form1_Load(object sender, EventArgs e)
@@ -84,6 +99,7 @@ public partial class MainWindow : Form
 
     private void LoadRoot()
     {
+        _propertiesTask = LoadSelectedPropertiesAsync(null);
         treeView1.Nodes.Clear();
         btnProperties.Enabled = false;
         Cursor = Cursors.WaitCursor;
@@ -173,8 +189,155 @@ FROM sys.objects WHERE is_ms_shipped = 0 ORDER BY 2", cn);
     private void btnAbout_Click(object sender, EventArgs e) =>
         Md.Tell(this, $"SQL Server Dependency Browser version {Application.ProductVersion} for SQL Server 2022 or later.", "About");
 
-    private void treeView1_AfterSelect(object sender, TreeViewEventArgs e) =>
-        btnProperties.Enabled = e.Node?.Tag is DbObject;
+    private void treeView1_AfterSelect(object sender, TreeViewEventArgs e)
+    {
+        var obj = e.Node?.Tag as DbObject;
+        btnProperties.Enabled = obj != null;
+        _propertiesTask = LoadSelectedPropertiesAsync(obj);
+    }
+
+    private void CancelPropertyLoad()
+    {
+        _propertiesCancellation?.Cancel();
+        _propertiesCancellation = null;
+    }
+
+    private async Task LoadSelectedPropertiesAsync(DbObject obj)
+    {
+        CancelPropertyLoad();
+        if (IsDisposed || Disposing)
+            return;
+        ShowMetadata(new ObjectMetadata());
+        if (obj == null)
+            return;
+
+        var initial = new ObjectMetadata();
+        initial.Add("Selection", "Name", obj.Name);
+        initial.Add("Selection", "Object ID", obj.Id.ToString());
+        initial.Add("Selection", "Type", obj.Type);
+        if (obj.Id == 0)
+        {
+            initial.Add("Selection", "Status", "This reference is external, unresolved, or a non-object entity. Further metadata cannot be read as a local object in the current database.");
+            ShowMetadata(initial);
+            return;
+        }
+        initial.Add("Selection", "Status", "Loading object properties...");
+        ShowMetadata(initial);
+
+        var request = new CancellationTokenSource();
+        _propertiesCancellation = request;
+        bool IsCurrent() => _propertiesCancellation == request && !request.IsCancellationRequested && !IsDisposed && !Disposing;
+        try
+        {
+            var metadata = await _metadataLoader(_connectionString, obj, request.Token);
+            if (!IsCurrent())
+                return;
+            ShowMetadata(metadata);
+            if (metadata.Errors.Count != 0)
+                Md.Fail(this, $"Some properties for {obj.Name} could not be loaded. Available properties are still displayed.\n\n"
+                    + string.Join("\n\n", metadata.Errors), "Object properties incomplete");
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+            // Changing the selection, refreshing, or closing the window cancels an obsolete request.
+        }
+        catch (Exception ex)
+        {
+            if (!IsCurrent())
+                return;
+            initial.Properties.RemoveAll(property => property.Name == "Status");
+            initial.Add("Selection", "Error", ex.Message);
+            ShowMetadata(initial);
+            Md.Fail(this, $"Could not load properties for {obj.Name}.\n\n" + ex.Message, "Object properties failed");
+        }
+        finally
+        {
+            if (_propertiesCancellation == request)
+                _propertiesCancellation = null;
+            request.Dispose();
+        }
+    }
+
+    private void ShowMetadata(ObjectMetadata metadata)
+    {
+        lvProperties.BeginUpdate();
+        try
+        {
+            lvProperties.Items.Clear();
+            lvProperties.Groups.Clear();
+            var groups = new Dictionary<string, ListViewGroup>();
+            foreach (var property in metadata.Properties)
+            {
+                if (!groups.TryGetValue(property.Section, out var group))
+                {
+                    group = new ListViewGroup(property.Section, HorizontalAlignment.Left);
+                    groups.Add(property.Section, group);
+                    lvProperties.Groups.Add(group);
+                }
+                var value = property.Value ?? "";
+                var item = new ListViewItem(property.Name, group) { Tag = property };
+                // The complete value is retained in Tag and can be opened or copied without truncation.
+                item.SubItems.Add(value.Replace("\r", "").Replace("\n", " ").Replace("\t", "    "));
+                item.ToolTipText = property.Name + "\n" + (value.Length > 1000 ? value.Substring(0, 1000) + "..." : value)
+                    + "\nDouble-click or press Enter to view the full value. Ctrl+C copies the value.";
+                lvProperties.Items.Add(item);
+            }
+        }
+        finally
+        {
+            lvProperties.EndUpdate();
+        }
+    }
+
+    private void lvProperties_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Control && e.KeyCode == Keys.C)
+        {
+            e.SuppressKeyPress = true;
+            if (lvProperties.SelectedItems.Count == 0 || lvProperties.SelectedItems[0].Tag is not MetadataProperty property)
+                return;
+            try
+            {
+                Clipboard.SetText(string.IsNullOrEmpty(property.Value) ? "(empty)" : property.Value);
+            }
+            catch (Exception ex)
+            {
+                Md.Fail(this, "Could not copy the property value.\n\n" + ex.Message, "Copy failed");
+            }
+        }
+        else if (e.KeyCode == Keys.Enter)
+        {
+            e.SuppressKeyPress = true;
+            lvProperties_DoubleClick(sender, EventArgs.Empty);
+        }
+    }
+
+    private void lvProperties_DoubleClick(object sender, EventArgs e)
+    {
+        if (lvProperties.SelectedItems.Count == 0 || lvProperties.SelectedItems[0].Tag is not MetadataProperty property)
+            return;
+        using var dialog = new Form
+        {
+            Text = property.Section + " - " + property.Name,
+            StartPosition = FormStartPosition.CenterParent,
+            Size = new System.Drawing.Size(850, 600),
+            MinimizeBox = false,
+            ShowInTaskbar = false
+        };
+        using var font = new System.Drawing.Font(System.Drawing.FontFamily.GenericMonospace, 10);
+        using var value = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Text = property.Value ?? "",
+            Font = font
+        };
+        dialog.Controls.Add(value);
+        dialog.ShowDialog(this);
+    }
 
     private void btnProperties_Click(object sender, EventArgs e)
     {
